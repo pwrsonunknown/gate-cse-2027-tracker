@@ -1,0 +1,21 @@
+{
+  "name": "GATE CSE 2027 Tracker",
+  "short_name": "GATE 2027",
+  "description": "Dynamic Study Goal, Pomodoro, AI Sentinel & Comprehensive Syllabus for GATE CSE 2027",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#060913",
+  "theme_color": "#060913",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

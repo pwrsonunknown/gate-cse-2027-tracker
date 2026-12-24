@@ -1,0 +1,66 @@
+name: Build Windows App & Publish Release
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build & Package Windows x64 App
+        run: npm run package
+
+      - name: Compress Portable Windows Archive
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "release-v2.0/GATE-CSE-2027-Tracker-win32-x64" -DestinationPath "release-v2.0/GATE-CSE-2027-Tracker-win32-x64.zip" -Force
+          Get-Item "release-v2.0/GATE-CSE-2027-Tracker-win32-x64.zip" | Select-Object Name, Length
+
+      - name: Upload Windows Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GATE-CSE-2027-Tracker-Windows-x64
+          path: release-v2.0/GATE-CSE-2027-Tracker-win32-x64.zip
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v2.0.0"
+          $zip = "release-v2.0/GATE-CSE-2027-Tracker-win32-x64.zip"
+          $notes = @(
+            'Portable Windows x64 Electron Desktop build of **GATE CSE 2027 Tracker (`G4Gate Unchained`)**.'
+            ''
+            '### Quick Start (Windows)'
+            '1. Download `GATE-CSE-2027-Tracker-win32-x64.zip` below.'
+            '2. Extract the archive cleanly into any folder.'
+            '3. Launch `GATE-CSE-2027-Tracker.exe`.'
+            '4. *(Optional)* Load `extension/` in Chrome/Edge (`chrome://extensions` -> Load unpacked) for YouTube lecture and screentime sync.'
+            ''
+            'All personal study logs, syllabus completion, mock scorecards, screenshots, and optional Gemini API keys stay privately on your PC inside `%APPDATA%\g4gate-unchained\`.'
+          ) -join "`n"
+          $existing = (gh release list --limit 50 --json tagName | ConvertFrom-Json) | Where-Object { $_.tagName -eq $tag }
+          if ($existing) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --target $env:GITHUB_SHA --title "GATE CSE 2027 Tracker v2.0.0 (Windows x64)" --notes $notes
+          }

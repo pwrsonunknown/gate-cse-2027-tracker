@@ -1,0 +1,36 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+release-v2.0/
+
+# Mobile / Native Build Artifacts & Local SDK Paths
+android/
+capacitor.config.json
+*.apk
+*.aab
+*.exe
+*.msi
+*.lnk
+*.zip
+
+# Logs, Env, & Personal Local Sync/Coach State
+*.log
+npm-debug.log*
+.env
+.env.*
+gate2027_sync_store*.json
+coach_bridge.json
+coach_mission_plan.json
+coach_api_config.json
+coach_screenshots/
+gfg_pyq_bank.json
+gfg_q_crops/
+gfg_pages/
+pw_qr_*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

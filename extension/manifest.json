@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "GATE CSE 2027 Tracker & YouTube Lecture Sync",
+  "version": "1.0.0",
+  "description": "Tracks browser screentime and automatically detects GATE CSE YouTube lectures to sync with your desktop tracker for test reminders.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "idle",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://room.examgoal.com/*",
+    "*://examgoal.com/*",
+    "*://*.onlinetestseriesmadeeasy.in/*",
+    "http://127.0.0.1:49222/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["content-youtube.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "GATE Tracker Screentime & Sync"
+  }
+}
