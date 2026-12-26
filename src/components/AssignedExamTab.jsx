@@ -32,6 +32,7 @@ import {
   askCoachApi
 } from '../utils/pyqBankClient';
 import SyncedTimerBar from './SyncedTimerBar';
+import { getLocalDateKey } from '../utils/storage';
 
 const STATUS_BADGE = {
   correct: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
@@ -49,18 +50,26 @@ export default function AssignedExamTab({
   pyqSprints = [],
   mistakes = [],
   onUpdatePyqs,
+  onCompleteExamBlock,
   onAddMistake,
+  onAddMistakesBatch,
   onOpenMistakeVault,
   masterTimer
 }) {
-  const todayBlocks = useMemo(() => {
+  const { activeDateKey, todayBlocks } = useMemo(() => {
     const days = routine?.days || {};
-    const dayObj = days['2026-12-24'] || Object.values(days)[0];
-    return (dayObj?.blocks || []).filter((b) => Array.isArray(b.assignedBankIds) && b.assignedBankIds.length > 0);
+    const todayKey = getLocalDateKey();
+    const latestKey = Object.keys(days).sort().pop();
+    const resolvedKey = days[todayKey] ? todayKey : (latestKey && days[latestKey] ? latestKey : '2026-12-24');
+    const dayObj = days[resolvedKey] || days['2026-12-24'];
+    const blocks = (dayObj?.blocks || []).filter((b) => Array.isArray(b.assignedBankIds) && b.assignedBankIds.length > 0);
+    return { activeDateKey: resolvedKey, todayBlocks: blocks };
   }, [routine]);
 
-  const activeBlockId = selectedBlockId || todayBlocks[0]?.id || '';
+  const firstPendingBlock = todayBlocks.find((b) => b.status === 'in_progress' || b.status === 'pending') || todayBlocks[0];
+  const activeBlockId = selectedBlockId || firstPendingBlock?.id || '';
   const activeBlock = todayBlocks.find((b) => b.id === activeBlockId) || todayBlocks[0] || null;
+  const assignedIdsKey = (activeBlock?.assignedBankIds || []).join(',');
 
   const [bankQs, setBankQs] = useState([]);
   const [activeQIdx, setActiveQIdx] = useState(0);
@@ -76,7 +85,9 @@ export default function AssignedExamTab({
   const [copiedPing, setCopiedPing] = useState(false);
   const [submittingCoach, setSubmittingCoach] = useState(false);
   const [coachReplyNotice, setCoachReplyNotice] = useState(null);
+  const [submittedExams, setSubmittedExams] = useState({});
   const windowPasteRef = useRef(null);
+  const prevLoadedBlockIdRef = useRef('');
 
   const sprintByBankId = useMemo(() => {
     const m = new Map();
@@ -101,22 +112,30 @@ export default function AssignedExamTab({
         const order = new Map(activeBlock.assignedBankIds.map((id, i) => [id, i]));
         const sorted = (res.questions || []).slice().sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
         setBankQs(sorted);
-        const firstUnsolved = sorted.findIndex((q) => {
-          const st = sprintByBankId.get(q.id)?.status;
-          return !st || st === 'pending' || st === 'hint' || st === 'stuck_review';
-        });
-        setActiveQIdx(firstUnsolved >= 0 ? firstUnsolved : 0);
+        const isBlockSwitch = prevLoadedBlockIdRef.current !== activeBlock.id;
+        prevLoadedBlockIdRef.current = activeBlock.id;
+        if (isBlockSwitch) {
+          const firstUnsolved = sorted.findIndex((q) => {
+            const st = sprintByBankId.get(q.id)?.status;
+            return !st || st === 'pending' || st === 'hint' || st === 'stuck_review';
+          });
+          setActiveQIdx(firstUnsolved >= 0 ? firstUnsolved : 0);
+        } else {
+          setActiveQIdx((idx) => (idx < sorted.length ? idx : 0));
+        }
       } catch {
         // Offline fallback
       }
     }
     loadAssigned();
     return () => { alive = false; };
-  }, [activeBlock?.id]);
+  }, [activeBlock?.id, assignedIdsKey]);
 
   const currentBankQ = bankQs[activeQIdx] || null;
   const currentSprint = currentBankQ ? sprintByBankId.get(currentBankQ.id) : null;
   const currentStatus = currentSprint?.status || 'pending';
+  const submittedExamInfo = activeBlock?.id ? submittedExams[activeBlock.id] : null;
+  const isExamSubmitted = Boolean(submittedExamInfo);
 
   useEffect(() => {
     setAnswerDraft(currentSprint?.userAnswer || '');
@@ -141,11 +160,11 @@ export default function AssignedExamTab({
 
   // 3-minute timer per active unsolved question (synced with Master Study Timer when Sync ON)
   useEffect(() => {
-    if (!currentBankQ || currentStatus === 'correct' || currentStatus === 'wrong') return;
+    if (!currentBankQ || isExamSubmitted || currentStatus === 'correct' || currentStatus === 'wrong') return;
     if (masterTimer?.autoSyncPyqTimer && !masterTimer?.isTimerRunning) return;
     const t = setInterval(() => setQSeconds((s) => s + 1), 1000);
     return () => clearInterval(t);
-  }, [currentBankQ?.id, currentStatus, masterTimer?.autoSyncPyqTimer, masterTimer?.isTimerRunning]);
+  }, [currentBankQ?.id, currentStatus, isExamSubmitted, masterTimer?.autoSyncPyqTimer, masterTimer?.isTimerRunning]);
 
   // Upsert a sprint record for this bank question
   const upsertSprintRecord = (patch) => {
@@ -391,6 +410,76 @@ export default function AssignedExamTab({
     }
   };
 
+  const examStats = useMemo(() => {
+    let correct = 0;
+    let wrong = 0;
+    let otherDone = 0;
+    for (const q of bankQs) {
+      const st = sprintByBankId.get(q.id)?.status;
+      if (st === 'correct') correct += 1;
+      else if (st === 'wrong') wrong += 1;
+      else if (st === 'submitted' || st === 'stuck_review') otherDone += 1;
+    }
+    const attempted = correct + wrong + otherDone;
+    const unattempted = Math.max(0, bankQs.length - attempted);
+    return { total: bankQs.length, attempted, correct, wrong, unattempted };
+  }, [bankQs, sprintByBankId]);
+
+  const handleSubmitExam = () => {
+    if (!activeBlock || bankQs.length === 0) return;
+    // Commit accumulated study seconds cleanly and stop the Master Timer (latches manual pause)
+    masterTimer?.onPause?.(true);
+
+    const todayDate = getLocalDateKey();
+    const unattemptedEntries = [];
+    bankQs.forEach((q, idx) => {
+      const sp = sprintByBankId.get(q.id);
+      const st = sp?.status;
+      const isSolvedOrSubmitted = st === 'correct' || st === 'wrong' || st === 'submitted' || st === 'stuck_review';
+      if (isSolvedOrSubmitted) return;
+      const alreadyLogged = mistakes.some(
+        (m) => m.bankQuestionId === q.id && (!m.resolved || m.date === todayDate)
+      );
+      if (alreadyLogged) return;
+      const isHintOnly = st === 'hint';
+      unattemptedEntries.push(
+        buildMistakeEntry(q, isHintOnly ? (sp?.userAnswer || 'Unfinished') : 'Unattempted', 0, {
+          unattempted: true,
+          topicSuffix: isHintOnly ? ' (Unfinished)' : ' (Unattempted)',
+          category: isHintOnly ? 'conceptual' : 'time',
+          userAnswerOverride: isHintOnly ? (sp?.userAnswer || 'Unfinished') : 'Unattempted',
+          idSuffix: idx
+        })
+      );
+    });
+
+    if (unattemptedEntries.length > 0) {
+      if (onAddMistakesBatch) {
+        onAddMistakesBatch(unattemptedEntries);
+      } else if (onAddMistake) {
+        unattemptedEntries.forEach((entry) => onAddMistake(entry));
+      }
+    }
+
+    setSubmittedExams((prev) => ({
+      ...prev,
+      [activeBlock.id]: {
+        submittedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        loggedUnattemptedCount: unattemptedEntries.length,
+        ...examStats
+      }
+    }));
+    const summaryNote = `Exam submitted: ${examStats.attempted}/${examStats.total} attempted (${examStats.correct} correct, ${examStats.wrong} wrong, ${examStats.unattempted} unattempted${unattemptedEntries.length > 0 ? `; ${unattemptedEntries.length} logged to Mistake Vault` : ''}).`;
+    onCompleteExamBlock?.(activeDateKey, activeBlock.id, summaryNote);
+    try {
+      navigator.clipboard.writeText(`Check my ${activeBlock.title} answers via g4gate MCP`);
+      setCopiedPing(true);
+      setTimeout(() => setCopiedPing(false), 2500);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
   const links = buildVideoAndGoLinks(currentBankQ);
 
   return (
@@ -405,13 +494,29 @@ export default function AssignedExamTab({
             </div>
             <h2 className="text-xl font-bold text-white mt-0.5">Assigned Daily Questions</h2>
           </div>
-          <button
-            onClick={handleCopyMcpPing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl glass-pill hover:bg-white/15 text-xs font-bold text-cyan-200 cursor-pointer self-start md:self-auto"
-          >
-            {copiedPing ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedPing ? 'Copied Coach Ping' : 'Copy Coach MCP Ping'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            {activeBlock && bankQs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSubmitExam}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  isExamSubmitted
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/45'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {isExamSubmitted ? 'Test Submitted · Timer Stopped' : 'Submit Test & Stop Timer'}
+              </button>
+            )}
+            <button
+              onClick={handleCopyMcpPing}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl glass-pill hover:bg-white/15 text-xs font-bold text-cyan-200 cursor-pointer"
+            >
+              {copiedPing ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedPing ? 'Copied Coach Ping' : 'Copy Coach MCP Ping'}
+            </button>
+          </div>
         </div>
 
         {/* Task Pills */}
@@ -455,6 +560,46 @@ export default function AssignedExamTab({
           })}
         </div>
       </div>
+
+      {/* Exam Submitted Summary Banner */}
+      {isExamSubmitted && (
+        <div className="rounded-2xl bg-emerald-950/40 border border-emerald-400/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-black text-emerald-300">
+              <CheckCircle2 className="w-4 h-4" />
+              Test Submitted & Running Timer Stopped ({submittedExamInfo.submittedAt})
+            </div>
+            <div className="text-xs text-slate-200">
+              Score snapshot: <span className="font-bold text-emerald-300">{submittedExamInfo.correct} correct</span> ·{' '}
+              <span className="font-bold text-rose-300">{submittedExamInfo.wrong} wrong</span> ·{' '}
+              <span className="font-bold text-slate-300">{submittedExamInfo.unattempted} unattempted</span> ({submittedExamInfo.attempted}/{submittedExamInfo.total} answered).
+              {submittedExamInfo.loggedUnattemptedCount > 0 && (
+                <span className="text-amber-300 font-semibold"> Auto-logged {submittedExamInfo.loggedUnattemptedCount} unattempted Q{submittedExamInfo.loggedUnattemptedCount > 1 ? 's' : ''} to Mistake Vault.</span>
+              )}{' '}
+              Coach review prompt copied to clipboard.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenMistakeVault && (submittedExamInfo.loggedUnattemptedCount > 0 || submittedExamInfo.unattempted > 0) && (
+              <button
+                type="button"
+                onClick={onOpenMistakeVault}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs font-bold text-amber-200 cursor-pointer"
+              >
+                Open Mistake Vault →
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopyMcpPing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-bold text-emerald-200 cursor-pointer"
+            >
+              {copiedPing ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedPing ? 'Copied Ping' : 'Copy Grade Ping'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Question Palette Strip */}
       {bankQs.length > 0 && (
@@ -642,7 +787,7 @@ export default function AssignedExamTab({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => activeQIdx > 0 && setActiveQIdx(activeQIdx - 1)}
                 disabled={activeQIdx === 0}
@@ -657,6 +802,20 @@ export default function AssignedExamTab({
               >
                 Next Q
                 <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitExam}
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  isExamSubmitted
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/45'
+                    : activeQIdx + 1 >= bankQs.length
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white shadow-lg ring-2 ring-emerald-400/40'
+                      : 'bg-emerald-600/85 hover:bg-emerald-500 text-white'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {isExamSubmitted ? 'Submitted · Timer Stopped' : 'Submit Test & Stop Timer'}
               </button>
             </div>
           </div>

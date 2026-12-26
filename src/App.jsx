@@ -12,21 +12,23 @@ import YouTubeLectureQueue from './components/YouTubeLectureQueue';
 import AISentinelPage from './components/AISentinelPage';
 import OneShotHub from './components/OneShotHub';
 import SubjectConflictPicker from './components/SubjectConflictPicker';
-import MobileSyncView from './components/MobileSyncView';
-import WiFiSyncModal from './components/WiFiSyncModal';
-import MultiSyncHub from './components/MultiSyncHub';
 import RoutineTimeline from './components/RoutineTimeline';
 import AssignedExamTab from './components/AssignedExamTab';
 import PyqSprintPad from './components/PyqSprintPad';
 import LearningCurve from './components/LearningCurve';
-import SupportModal, {
-  evaluateAndBumpSupportPrompt,
-  loadSupportState,
-  saveSupportState
-} from './components/SupportModal';
 import { applyCoachSeed, mergeCoachPayload, autoCompleteRoutineBlocks } from './data/coachDefaults';
 import { fetchCoachMissionState, runEodMissionRefresh } from './utils/pyqBankClient';
-import { loadStoredData, saveStoredData, computeAdaptiveGoal, STREAK_THRESHOLD_SECONDS } from './utils/storage';
+import {
+  loadStoredData,
+  saveStoredData,
+  computeAdaptiveGoal,
+  STREAK_THRESHOLD_SECONDS,
+  LOGS_REPAIR_VERSION,
+  getLocalDateKey,
+  createSessionId,
+  dedupeDaySessions,
+  dedupeStudyLogs
+} from './utils/storage';
 import { 
   Clock, 
   BookOpen, 
@@ -40,7 +42,6 @@ import {
   AppWindow, 
   Compass, 
   Camera, 
-  Radio,
   Video,
   CheckSquare,
   Square,
@@ -50,7 +51,6 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
   Play,
   CalendarClock,
   TrendingUp,
@@ -65,15 +65,10 @@ import { matchGoalToSyllabus } from './utils/syllabusMatcher';
 
 export default function App() {
   const isWidgetMode = window.location.hash === '#widget';
-  const isMobileMode = window.location.hash === '#mobile' || window.location.pathname.startsWith('/mobile');
 
-  const [showWifiModal, setShowWifiModal] = useState(false);
-  const [supportModalState, setSupportModalState] = useState({ open: false, requireCooldown: false });
-  const [supporterUnlocked, setSupporterUnlocked] = useState(() => loadSupportState().supporterUnlocked);
-  const supportEvaluatedRef = useRef(false);
   const [activeTab, setActiveTab] = useState('routine');
   const [isNavCollapsed, setIsNavCollapsed] = useState(false);
-  const [selectedExamBlockId, setSelectedExamBlockId] = useState('blk_0730');
+  const [selectedExamBlockId, setSelectedExamBlockId] = useState('');
   const hasHydratedSyncRef = useRef(!(typeof window !== 'undefined' && window.electronAPI && window.electronAPI.getSyncStoreData));
   const suppressNextPushRef = useRef(false);
   const eodRunningRef = useRef(false);
@@ -83,6 +78,8 @@ export default function App() {
     if (!data.detectedLectures) data.detectedLectures = [];
     if (!data.oneShots) data.oneShots = [];
     if (!data.browserScreentime) data.browserScreentime = {};
+    data.logs = dedupeStudyLogs(data.logs || {});
+    if (typeof data.logsVersion !== 'number') data.logsVersion = 0;
     return applyCoachSeed(data);
   });
 
@@ -129,24 +126,12 @@ export default function App() {
   const [streakWarningShown, setStreakWarningShown] = useState(false);
   const [streakWarningDismissed, setStreakWarningDismissed] = useState(() => {
     const dismissed = localStorage.getItem('gate2027_streak_warning_dismissed');
-    return dismissed === new Date().toISOString().split('T')[0];
+    return dismissed === getLocalDateKey();
   });
 
   // Subject conflict picker state (when user types ambiguous keyword like 'fifo')
   const [conflictPickerData, setConflictPickerData] = useState(null);
   // { keyword: string, conflicts: [...] }
-
-  useEffect(() => {
-    if (isWidgetMode || isMobileMode || supportEvaluatedRef.current) return;
-    supportEvaluatedRef.current = true;
-    const t = setTimeout(() => {
-      const { shouldShow } = evaluateAndBumpSupportPrompt(Date.now());
-      if (shouldShow) {
-        setSupportModalState({ open: true, requireCooldown: true });
-      }
-    }, 3000);
-    return () => clearTimeout(t);
-  }, [isWidgetMode, isMobileMode]);
 
   // Refs to track accumulated partial seconds for each timer mode
   // (prevents double-counting when timer is resumed after partial save)
@@ -154,6 +139,7 @@ export default function App() {
   const swAccumulatedRef   = useRef(0);  // stopwatch seconds accumulated since last partial save
   const lastPomoTickRef    = useRef(0);  // high-precision anchor for background immunity
   const lastSwTickRef      = useRef(0);  // high-precision anchor for background immunity
+  const lastCommittedSessionRef = useRef({ key: '', at: 0 });
 
   // Real-time YouTube lecture sync prompt & camera sentinel trigger
   const [lecturePrompt, setLecturePrompt] = useState(null);
@@ -195,12 +181,16 @@ export default function App() {
   const [pomoPhase, setPomoPhase] = useState('work'); // 'work' | 'break' | 'longBreak'
   const [secondsLeft, setSecondsLeft] = useState(() => (appData.settings?.pomodoroWorkMins || 25) * 60);
   const [stopwatchSeconds, setStopwatchSeconds] = useState(0);
+  const secondsLeftRef = useRef(secondsLeft);
+  useEffect(() => {
+    secondsLeftRef.current = secondsLeft;
+  }, [secondsLeft]);
 
   // Master Unified Running State
   const isTimerRunning = isPomoRunning || isStopwatchRunning;
 
   // Daily Forced Camera Cutoff Strikes (Max 3/day)
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateKey();
   const [cutoffStrikes, setCutoffStrikes] = useState(() => {
     const raw = localStorage.getItem(`gate2027_cutoff_strikes_${todayStr}`);
     return raw ? parseInt(raw, 10) : 0;
@@ -278,6 +268,23 @@ export default function App() {
     commitStopwatchTime();
   };
 
+  const handleFinishStopwatch = ({ subjectId, topicName, note } = {}) => {
+    manualTimerPauseRef.current = true;
+    setIsStopwatchRunning(false);
+    const dur = swAccumulatedRef.current;
+    swAccumulatedRef.current = 0;
+    setStopwatchSeconds(0);
+    if (dur > 0) {
+      handleSessionComplete({
+        subjectId: subjectId || activeTimerSubject,
+        topicName: topicName || activeTimerTopic || sessionGoal || 'GATE Deep Work',
+        durationSeconds: dur,
+        mode: 'Deep Work (Stopwatch)',
+        note: note || sessionGoal || 'Deep work session'
+      });
+    }
+  };
+
   const handleStartPomo = () => {
     manualTimerPauseRef.current = false;
     commitStopwatchTime();
@@ -306,14 +313,23 @@ export default function App() {
     }
   };
 
+  const flushPendingRef = useRef(null);
+  flushPendingRef.current = () => {
+    commitPomoTime();
+    commitStopwatchTime();
+  };
+
   useEffect(() => {
     const flushBeforeUnload = () => {
-      commitPomoTime();
-      commitStopwatchTime();
+      flushPendingRef.current?.();
     };
     window.addEventListener('beforeunload', flushBeforeUnload);
-    return () => window.removeEventListener('beforeunload', flushBeforeUnload);
-  });
+    window.addEventListener('pagehide', flushBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', flushBeforeUnload);
+      window.removeEventListener('pagehide', flushBeforeUnload);
+    };
+  }, []);
 
   const handleSetTimerMode = (newMode) => {
     if (newMode === timerMode) return;
@@ -330,22 +346,33 @@ export default function App() {
     playChimeSound();
 
     if (pomoPhase === 'work') {
-      const duration = (appData.settings?.pomodoroWorkMins || 25) * 60;
-      handleSessionComplete({
-        subjectId: activeTimerSubject,
-        topicName: activeTimerTopic || "GATE Study Session",
-        durationSeconds: duration,
-        mode: "Pomodoro Work",
-        note: "Completed Focus Session"
-      });
+      const dur = pomoAccumulatedRef.current;
+      pomoAccumulatedRef.current = 0;
+      if (dur > 0) {
+        handleSessionComplete({
+          subjectId: activeTimerSubject,
+          topicName: activeTimerTopic || sessionGoal || "GATE Study Session",
+          durationSeconds: dur,
+          mode: "Pomodoro Work",
+          note: sessionGoal || "Completed Focus Session"
+        });
+      }
 
+      const breakSecs = (appData.settings?.pomodoroBreakMins || 5) * 60;
       setPomoPhase('break');
-      setSecondsLeft((appData.settings?.pomodoroBreakMins || 5) * 60);
+      secondsLeftRef.current = breakSecs;
+      setSecondsLeft(breakSecs);
     } else {
+      pomoAccumulatedRef.current = 0;
+      const workSecs = (appData.settings?.pomodoroWorkMins || 25) * 60;
       setPomoPhase('work');
-      setSecondsLeft((appData.settings?.pomodoroWorkMins || 25) * 60);
+      secondsLeftRef.current = workSecs;
+      setSecondsLeft(workSecs);
     }
   };
+
+  const handleMasterPomoEndRef = useRef(handleMasterPomodoroEnd);
+  handleMasterPomoEndRef.current = handleMasterPomodoroEnd;
 
   // Master Pomodoro Interval (High-precision timestamp delta anchored for background immunity)
   useEffect(() => {
@@ -358,15 +385,17 @@ export default function App() {
         if (deltaSec >= 1) {
           lastPomoTickRef.current += deltaSec * 1000;
           if (pomoPhase === 'work') {
-            pomoAccumulatedRef.current += deltaSec;
+            const maxLeft = Math.max(0, secondsLeftRef.current);
+            pomoAccumulatedRef.current += Math.min(deltaSec, maxLeft);
           }
-          setSecondsLeft(prev => {
-            if (prev <= deltaSec) {
-              handleMasterPomodoroEnd();
-              return (appData.settings?.pomodoroWorkMins || 25) * 60;
-            }
-            return prev - deltaSec;
-          });
+          if (secondsLeftRef.current <= deltaSec) {
+            secondsLeftRef.current = 0;
+            handleMasterPomoEndRef.current();
+          } else {
+            const nextLeft = secondsLeftRef.current - deltaSec;
+            secondsLeftRef.current = nextLeft;
+            setSecondsLeft(nextLeft);
+          }
         }
       }, 500);
     }
@@ -396,7 +425,7 @@ export default function App() {
     const check9PMWarning = () => {
       const now = new Date();
       const hours = now.getHours();
-      const tStr = now.toISOString().split('T')[0];
+      const tStr = getLocalDateKey(now);
       const tLog = appData.logs[tStr] || { totalSeconds: 0 };
       const tSecs = tLog.totalSeconds || 0;
 
@@ -530,7 +559,7 @@ export default function App() {
   const todayLog = appData.logs[todayStr] || { totalSeconds: 0, sessions: [] };
   const baseTodaySeconds = todayLog.totalSeconds || 0;
   // Always include BOTH uncommitted Pomodoro work seconds and Deep Work stopwatch seconds
-  const activeRunningSeconds = (pomoAccumulatedRef.current || 0) + (swAccumulatedRef.current || 0);
+  const activeRunningSeconds = (pomoPhase === 'work' ? (pomoAccumulatedRef.current || 0) : 0) + (swAccumulatedRef.current || 0);
   const todaySeconds = baseTodaySeconds + activeRunningSeconds;
 
   // Streak calculation (requires > 3 hours = STREAK_THRESHOLD_SECONDS of study per day)
@@ -540,7 +569,7 @@ export default function App() {
     for (let i = 0; i < 365; i++) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dStr = d.toISOString().split('T')[0];
+      const dStr = getLocalDateKey(d);
       const log = appData.logs[dStr];
       if (log && log.totalSeconds >= STREAK_THRESHOLD_SECONDS) {
         streak++;
@@ -570,6 +599,7 @@ export default function App() {
       isStopwatchRunning,
       timerMode,
       runningMode,
+      pomoPhase,
       secondsLeft,
       stopwatchSeconds,
       formattedDisplay: runningMode === 'stopwatch'
@@ -599,13 +629,18 @@ export default function App() {
         if (diskData) {
           setAppData((prev) => {
             const mergedCoach = mergeCoachPayload(prev, diskData);
-            const mergedLogs = { ...(diskData.logs || {}), ...(prev.logs || {}) };
+            const prevLogsVer = Number(prev.logsVersion || 0);
+            const diskLogsVer = Number(diskData.logsVersion || 0);
+            const mergedLogs = diskLogsVer > prevLogsVer
+              ? dedupeStudyLogs(diskData.logs || {})
+              : dedupeStudyLogs({ ...(diskData.logs || {}), ...(prev.logs || {}) });
             const mergedProgress = { ...(diskData.progress || {}), ...(prev.progress || {}) };
             const mistakeMap = new Map([...(diskData.mistakes || []), ...(prev.mistakes || [])].map((m) => [m.id, m]));
             const mockMap = new Map([...(diskData.mockTests || []), ...(prev.mockTests || [])].map((t) => [t.id, t]));
             return applyCoachSeed({
               ...prev,
               ...diskData,
+              logsVersion: Math.max(prevLogsVer, diskLogsVer, LOGS_REPAIR_VERSION),
               logs: mergedLogs,
               progress: mergedProgress,
               mistakes: Array.from(mistakeMap.values()),
@@ -634,16 +669,8 @@ export default function App() {
     }
   }, [appData]);
 
-  // Listen for Wi-Fi merged data & live external Antigravity MCP store updates
+  // Listen for live external Antigravity MCP store updates
   useEffect(() => {
-    if (window.electronAPI && window.electronAPI.onWifiDataMerged) {
-      window.electronAPI.onWifiDataMerged((mergedData) => {
-        if (mergedData) {
-          suppressNextPushRef.current = true;
-          setAppData(applyCoachSeed(mergedData));
-        }
-      });
-    }
     if (window.electronAPI && window.electronAPI.onCoachStoreUpdated) {
       window.electronAPI.onCoachStoreUpdated((diskData) => {
         if (diskData) {
@@ -651,9 +678,16 @@ export default function App() {
           setAppData((prev) => {
             const mergedCoach = mergeCoachPayload(prev, diskData);
             const updatedPyqs = Array.isArray(diskData.pyqSprints) ? diskData.pyqSprints : prev.pyqSprints;
+            const prevLogsVer = Number(prev.logsVersion || 0);
+            const diskLogsVer = Number(diskData.logsVersion || 0);
+            const nextLogs = diskLogsVer >= prevLogsVer && diskData.logs
+              ? dedupeStudyLogs(diskData.logs)
+              : dedupeStudyLogs(prev.logs || {});
             return applyCoachSeed({
               ...prev,
               ...diskData,
+              logsVersion: Math.max(prevLogsVer, diskLogsVer, LOGS_REPAIR_VERSION),
+              logs: nextLogs,
               ...mergedCoach,
               pyqSprints: updatedPyqs
             });
@@ -779,7 +813,7 @@ export default function App() {
 
   // Dismiss 9 PM warning
   const handleDismissStreakWarning = () => {
-    const todayDate = new Date().toISOString().split('T')[0];
+    const todayDate = getLocalDateKey();
     localStorage.setItem('gate2027_streak_warning_dismissed', todayDate);
     setStreakWarningDismissed(true);
     setStreakWarningShown(false);
@@ -845,11 +879,6 @@ export default function App() {
         streakDays={streakDays}
       />
     );
-  }
-
-  // If in Mobile Companion route or over Wi-Fi, render Mobile Companion View!
-  if (isMobileMode) {
-    return <MobileSyncView />;
   }
 
   // Handlers
@@ -931,26 +960,77 @@ export default function App() {
     }));
   };
 
+  const handleCompleteExamBlock = (dateKey, blockId, note) => {
+    if (!dateKey || !blockId) return;
+    const nowIso = new Date().toISOString();
+    setAppData((prev) => {
+      const days = prev.routine?.days || {};
+      const dayObj = days[dateKey];
+      if (!dayObj || !Array.isArray(dayObj.blocks)) return prev;
+      let changed = false;
+      const nextBlocks = dayObj.blocks.map((b) => {
+        if (b.id !== blockId) return b;
+        changed = true;
+        return {
+          ...b,
+          status: 'done',
+          note: note || b.note,
+          updatedAt: nowIso
+        };
+      });
+      if (!changed) return prev;
+      return {
+        ...prev,
+        routine: {
+          ...(prev.routine || {}),
+          days: {
+            ...days,
+            [dateKey]: { ...dayObj, blocks: nextBlocks }
+          }
+        }
+      };
+    });
+  };
+
   const handleOpenAssignedExam = (blockId) => {
     if (blockId) setSelectedExamBlockId(blockId);
     setActiveTab('assigned_exam');
   };
 
   const handleSessionComplete = (session) => {
-    const today = new Date().toISOString().split('T')[0];
+    const dur = Math.round(Number(session?.durationSeconds) || 0);
+    if (dur <= 0) return;
+
+    const nowMs = Date.now();
+    const burstKey = `${dur}_${session?.mode || ''}`;
+    if (
+      (session?.mode || '') !== 'Offline / Manual Log' &&
+      lastCommittedSessionRef.current.key === burstKey &&
+      nowMs - lastCommittedSessionRef.current.at < 2000
+    ) {
+      return;
+    }
+    lastCommittedSessionRef.current = { key: burstKey, at: nowMs };
+
+    const today = getLocalDateKey();
+    const newSession = {
+      id: session.id || createSessionId(),
+      timestamp: session.timestamp || new Date().toISOString(),
+      ...session,
+      durationSeconds: dur
+    };
+
+    const targetSecs = effectiveGoalHours * 3600;
+    const prevSavedSecs = (appData.logs?.[today]?.totalSeconds) || 0;
+
     setAppData(prev => {
       const existingToday = prev.logs[today] || { totalSeconds: 0, sessions: [] };
-      const updatedSeconds = existingToday.totalSeconds + session.durationSeconds;
-      const updatedSessions = [
-        {
-          timestamp: new Date().toISOString(),
-          ...session
-        },
-        ...existingToday.sessions
-      ];
+      const updatedSessions = dedupeDaySessions([newSession, ...(existingToday.sessions || [])]);
+      const updatedSeconds = updatedSessions.reduce((acc, s) => acc + (Number(s.durationSeconds) || 0), 0);
 
       return {
         ...prev,
+        logsVersion: Math.max(Number(prev.logsVersion || 0), LOGS_REPAIR_VERSION),
         logs: {
           ...prev.logs,
           [today]: {
@@ -961,8 +1041,7 @@ export default function App() {
       };
     });
 
-    const targetSecs = effectiveGoalHours * 3600;
-    if (todaySeconds < targetSecs && (todaySeconds + session.durationSeconds) >= targetSecs) {
+    if (prevSavedSecs < targetSecs && (prevSavedSecs + dur) >= targetSecs) {
       confetti({
         particleCount: 100,
         spread: 70,
@@ -1032,6 +1111,24 @@ export default function App() {
       return {
         ...prev,
         mistakes: [mistake, ...(prev.mistakes || [])]
+      };
+    });
+  };
+
+  const handleAddMistakesBatch = (entries = []) => {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    setAppData((prev) => {
+      const existing = prev.mistakes || [];
+      const fresh = entries.filter((entry) => {
+        if (!entry?.bankQuestionId) return true;
+        return !existing.some(
+          (m) => m.bankQuestionId === entry.bankQuestionId && (!m.resolved || m.date === entry.date)
+        );
+      });
+      if (fresh.length === 0) return prev;
+      return {
+        ...prev,
+        mistakes: [...fresh, ...existing]
       };
     });
   };
@@ -1262,7 +1359,6 @@ export default function App() {
     { id: 'learning_curve', label: 'Learning Curve', icon: TrendingUp, badge: null },
     { id: 'timer', label: 'Study & Pomodoro', icon: Clock, badge: null },
     { id: 'ai_sentinel', label: 'AI Vision Sentinel', icon: Camera, badge: 'CAM' },
-    { id: 'multi_sync', label: 'Multi-Sync Hub', icon: RefreshCw, badge: 'AUTO' },
     { id: 'oneshot', label: 'One-Shot Arena', icon: Video, badge: appData.oneShots?.length || null },
     { id: 'syllabus', label: 'Syllabus & Subtopics', icon: BookOpen, badge: null },
     { id: 'revision', label: 'Revision Queue', icon: RotateCcw, badge: null },
@@ -1312,11 +1408,7 @@ export default function App() {
         allData={appData}
         onDataImported={handleDataImported}
         streakDays={streakDays}
-        onOpenWifiSync={() => setShowWifiModal(true)}
-        onOpenMultiSync={() => setActiveTab('multi_sync')}
         masterTimer={masterTimer}
-        supporterUnlocked={supporterUnlocked}
-        onOpenSupport={() => setSupportModalState({ open: true, requireCooldown: false })}
       />
 
       {/* Two-Column App Body: Collapsible Vertical Menu + Main Content */}
@@ -1471,6 +1563,7 @@ export default function App() {
                 onPausePomo={handlePausePomo}
                 onStartStopwatch={handleStartStopwatch}
                 onPauseStopwatch={handlePauseStopwatch}
+                onFinishStopwatch={handleFinishStopwatch}
                 onPauseAllTimers={handlePauseAllTimers}
                 onResetTimer={handleResetTimer}
                 secondsLeft={secondsLeft}
@@ -1489,7 +1582,6 @@ export default function App() {
                 onConflictDetected={(conflicts, keyword) => setConflictPickerData({ conflicts, keyword })}
                 cutoffStrikes={cutoffStrikes}
                 onRegisterCutoffStrike={handleRegisterCutoffStrike}
-                onOpenWifiSync={() => setShowWifiModal(true)}
               />
               <ConsistencyHeatmap logs={appData.logs} streakDays={streakDays} />
             </div>
@@ -1541,7 +1633,9 @@ export default function App() {
                 pyqSprints={appData.pyqSprints || []}
                 mistakes={appData.mistakes || []}
                 onUpdatePyqs={handleUpdatePyqs}
+                onCompleteExamBlock={handleCompleteExamBlock}
                 onAddMistake={handleAddMistake}
+                onAddMistakesBatch={handleAddMistakesBatch}
                 onOpenMistakeVault={() => setActiveTab('mistakes')}
                 masterTimer={masterTimer}
               />
@@ -1614,13 +1708,6 @@ export default function App() {
 
             {activeTab === 'analytics' && (
               <ConsistencyHeatmap logs={appData.logs} streakDays={streakDays} />
-            )}
-
-            {activeTab === 'multi_sync' && (
-              <MultiSyncHub
-                allData={appData}
-                onDataMerged={handleDataImported}
-              />
             )}
           </div>
 
@@ -1979,33 +2066,6 @@ export default function App() {
           onDismiss={() => setConflictPickerData(null)}
         />
       )}
-
-      {/* WiFi Mobile Timing Sync Modal */}
-      <WiFiSyncModal
-        isOpen={showWifiModal}
-        onClose={() => setShowWifiModal(false)}
-        allData={appData}
-        onDataMerged={(merged) => {
-          setAppData(merged);
-          saveStoredData(merged);
-        }}
-      />
-
-      {/* Support / Indie Dev Story Modal */}
-      <SupportModal
-        isOpen={supportModalState.open}
-        requireCooldown={supportModalState.requireCooldown}
-        supporterUnlocked={supporterUnlocked}
-        onClose={() => setSupportModalState({ open: false, requireCooldown: false })}
-        onUnlockSupporter={() => {
-          const st = loadSupportState();
-          st.supporterUnlocked = true;
-          st.lastPromptMs = Date.now();
-          saveSupportState(st);
-          setSupporterUnlocked(true);
-          setSupportModalState({ open: false, requireCooldown: false });
-        }}
-      />
 
     </div>
   );

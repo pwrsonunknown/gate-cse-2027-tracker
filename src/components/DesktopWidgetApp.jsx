@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import DesktopWidget from './DesktopWidget';
-import { loadStoredData, computeAdaptiveGoal } from '../utils/storage';
+import { loadStoredData, computeAdaptiveGoal, getLocalDateKey, dedupeStudyLogs } from '../utils/storage';
 
 export default function DesktopWidgetApp() {
   const [appData, setAppData] = useState(() => loadStoredData());
-  const todayStr = new Date().toISOString().split('T')[0];
-  const todayLog = appData.logs?.[todayStr] || { totalSeconds: 0 };
-  const effectiveGoalHours = computeAdaptiveGoal(appData.logs, appData.settings);
+  const todayStr = getLocalDateKey();
+  const cleanLogs = dedupeStudyLogs(appData.logs || {});
+  const todayLog = cleanLogs[todayStr] || { totalSeconds: 0 };
+  const effectiveGoalHours = computeAdaptiveGoal(cleanLogs, appData.settings);
 
   // Calculate initial streak
   const calculateStreak = () => {
@@ -15,8 +16,8 @@ export default function DesktopWidgetApp() {
     for (let i = 0; i < 365; i++) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dStr = d.toISOString().split('T')[0];
-      const log = appData.logs?.[dStr];
+      const dStr = getLocalDateKey(d);
+      const log = cleanLogs[dStr];
       if (log && log.totalSeconds >= 3 * 3600) {
         streak++;
       } else if (i === 0) {

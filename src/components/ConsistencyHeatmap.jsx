@@ -9,6 +9,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { GATE_CSE_SYLLABUS } from '../data/syllabus';
+import { getLocalDateKey } from '../utils/storage';
 
 export default function ConsistencyHeatmap({ logs, streakDays }) {
   const [hoveredDay, setHoveredDay] = useState(null);
@@ -21,7 +22,7 @@ export default function ConsistencyHeatmap({ logs, streakDays }) {
   for (let i = numDays - 1; i >= 0; i--) {
     const d = new Date(today);
     d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
+    const dateStr = getLocalDateKey(d);
     const log = logs[dateStr];
     const seconds = log ? log.totalSeconds : 0;
     const hours = (seconds / 3600).toFixed(1);

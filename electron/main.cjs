@@ -3,7 +3,6 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
-const os = require('os');
 const coachBridge = require('./coachBridge.cjs');
 
 app.isQuitting = false;
@@ -21,7 +20,6 @@ function createTray() {
 
   const updateTrayMenu = () => {
     const isAutoStart = app.getLoginItemSettings().openAtLogin;
-    const info = getWifiSyncInfo();
 
     const contextMenu = Menu.buildFromTemplate([
       {
@@ -48,10 +46,6 @@ function createTray() {
         }
       },
       { type: 'separator' },
-      {
-        label: `📶 Wi-Fi Sync Server: ${info.primaryIp}:${info.port}`,
-        enabled: false
-      },
       {
         label: '⚡ Run on Windows Startup',
         type: 'checkbox',
@@ -131,22 +125,9 @@ if (!gotTheLock) {
   });
 }
 
-// In-memory store for pending lectures, screentime, & Wi-Fi state sync
+// In-memory store for pending lectures & screentime
 let pendingLectures = [];
 let browserScreentime = {};
-let sseClients = [];
-let latestMasterState = {
-  isRunning: false,
-  isPomoRunning: false,
-  isStopwatchRunning: false,
-  timerMode: 'pomodoro',
-  runningMode: 'pomodoro',
-  secondsLeft: 1500,
-  stopwatchSeconds: 0,
-  formattedDisplay: '25:00',
-  activeTopic: 'GATE CSE Focus',
-  timestamp: Date.now()
-};
 
 // Full App Data Store (Persisted to disk for instant Wi-Fi tablet sync even when main window is hidden)
 let latestFullData = null;
@@ -566,7 +547,6 @@ function startSyncStoreWatcher() {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('coach-store-updated', parsed);
           }
-          broadcastToSseClients({ type: 'store-updated', timestamp: Date.now() });
         }
       } catch (e) {
         // Ignore transient write errors
@@ -585,255 +565,9 @@ function startSyncStoreWatcher() {
   }
 }
 
-// Intelligent two-way union merger for Laptop & Android Tablet
-function mergeAppData(local, incoming) {
-  if (!local) return incoming;
-  if (!incoming) return local;
-
-  const mergedSettings = { ...(local.settings || {}), ...(incoming.settings || {}) };
-
-  // 1. Merge Logs
-  const mergedLogs = { ...(local.logs || {}) };
-  const incomingLogs = incoming.logs || {};
-
-  for (const dateKey of Object.keys(incomingLogs)) {
-    if (!mergedLogs[dateKey]) {
-      mergedLogs[dateKey] = incomingLogs[dateKey];
-    } else {
-      const localSessions = mergedLogs[dateKey].sessions || [];
-      const incomingSessions = incomingLogs[dateKey].sessions || [];
-      const seen = new Set();
-      const combined = [];
-
-      for (const s of [...localSessions, ...incomingSessions]) {
-        const key = s.id || s.timestamp || `${s.durationSeconds}_${s.topicName}_${s.mode}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          combined.push(s);
-        }
-      }
-      combined.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
-
-      const totalSecs = combined.reduce((acc, s) => acc + (s.durationSeconds || 0), 0);
-      mergedLogs[dateKey] = {
-        totalSeconds: totalSecs,
-        sessions: combined
-      };
-    }
-  }
-
-  // 2. Merge Syllabus Progress
-  const mergedProgress = { ...(local.progress || {}) };
-  const incomingProgress = incoming.progress || {};
-
-  for (const topicId of Object.keys(incomingProgress)) {
-    if (!mergedProgress[topicId]) {
-      mergedProgress[topicId] = incomingProgress[topicId];
-    } else {
-      const lp = mergedProgress[topicId];
-      const ip = incomingProgress[topicId];
-
-      const mergedSubs = { ...(lp.subtopicsProgress || {}) };
-      for (const subKey of Object.keys(ip.subtopicsProgress || {})) {
-        mergedSubs[subKey] = mergedSubs[subKey] || ip.subtopicsProgress[subKey];
-      }
-
-      mergedProgress[topicId] = {
-        ...lp,
-        ...ip,
-        completed: Boolean(lp.completed || ip.completed),
-        r1: Boolean(lp.r1 || ip.r1),
-        r2: Boolean(lp.r2 || ip.r2),
-        r3: Boolean(lp.r3 || ip.r3),
-        notes: (ip.notes && ip.notes.length > (lp.notes || '').length) ? ip.notes : (lp.notes || ''),
-        subtopicsProgress: mergedSubs
-      };
-    }
-  }
-
-  // 3. Merge Mistake Vault
-  const seenMistakes = new Set((local.mistakes || []).map(m => m.id || m.title));
-  const mergedMistakes = [...(local.mistakes || [])];
-  for (const m of (incoming.mistakes || [])) {
-    const id = m.id || m.title;
-    if (!seenMistakes.has(id)) {
-      seenMistakes.add(id);
-      mergedMistakes.push(m);
-    }
-  }
-
-  // 4. Merge Mock Tests
-  const seenTests = new Set((local.mockTests || []).map(t => t.id || t.testName));
-  const mergedTests = [...(local.mockTests || [])];
-  for (const t of (incoming.mockTests || [])) {
-    const id = t.id || t.testName;
-    if (!seenTests.has(id)) {
-      seenTests.add(id);
-      mergedTests.push(t);
-    }
-  }
-
-  // 5. Merge OneShots
-  const seenOneShots = new Set((local.oneShots || []).map(v => v.id || v.videoUrl));
-  const mergedOneShots = [...(local.oneShots || [])];
-  for (const v of (incoming.oneShots || [])) {
-    const id = v.id || v.videoUrl;
-    if (!seenOneShots.has(id)) {
-      seenOneShots.add(id);
-      mergedOneShots.push(v);
-    }
-  }
-
-  // 6. Merge Routine Days by block ID & timestamp
-  const localRoutine = local.routine || {};
-  const incRoutine = incoming.routine || {};
-  const mergedDays = { ...(localRoutine.days || {}) };
-  for (const dateKey of Object.keys(incRoutine.days || {})) {
-    const incDay = incRoutine.days[dateKey];
-    const locDay = mergedDays[dateKey];
-    if (!locDay || !Array.isArray(locDay.blocks)) {
-      mergedDays[dateKey] = incDay;
-    } else {
-      const bMap = new Map(locDay.blocks.map(b => [b.id, b]));
-      for (const ib of (incDay.blocks || [])) {
-        const lb = bMap.get(ib.id);
-        if (!lb) {
-          bMap.set(ib.id, ib);
-        } else {
-          const lt = lb.updatedAt ? Date.parse(lb.updatedAt) : 0;
-          const it = ib.updatedAt ? Date.parse(ib.updatedAt) : 0;
-          bMap.set(ib.id, it >= lt ? { ...lb, ...ib } : { ...ib, ...lb });
-        }
-      }
-      mergedDays[dateKey] = {
-        ...locDay,
-        ...incDay,
-        blocks: Array.from(bMap.values()).sort((a, b) => (a.start || '').localeCompare(b.start || ''))
-      };
-    }
-  }
-
-  // 7. Merge PYQ Sprints by id & timestamp
-  const pyqMap = new Map((local.pyqSprints || []).map(q => [q.id, q]));
-  for (const iq of (incoming.pyqSprints || [])) {
-    const lq = pyqMap.get(iq.id);
-    if (!lq) {
-      pyqMap.set(iq.id, iq);
-    } else {
-      const lt = lq.updatedAt ? Date.parse(lq.updatedAt) : 0;
-      const it = iq.updatedAt ? Date.parse(iq.updatedAt) : 0;
-      pyqMap.set(iq.id, it >= lt ? { ...lq, ...iq } : { ...iq, ...lq });
-    }
-  }
-
-  // 8. Merge Coaching Notes
-  const noteMap = new Map((local.coachingNotes || []).map(n => [n.id, n]));
-  for (const n of (incoming.coachingNotes || [])) {
-    noteMap.set(n.id, n);
-  }
-
-  return {
-    ...local,
-    ...incoming,
-    settings: mergedSettings,
-    logs: mergedLogs,
-    progress: mergedProgress,
-    mistakes: mergedMistakes,
-    mockTests: mergedTests,
-    oneShots: mergedOneShots,
-    routine: {
-      activePhaseId: incRoutine.activePhaseId || localRoutine.activePhaseId || 'p1',
-      days: mergedDays
-    },
-    pyqSprints: Array.from(pyqMap.values()),
-    coachingNotes: Array.from(noteMap.values()).slice(0, 50),
-    lastSyncedAt: Date.now()
-  };
-}
-
-// Helper: Get local Wi-Fi & LAN IP Addresses
-function getWifiSyncInfo() {
-  const interfaces = os.networkInterfaces();
-  const addresses = [];
-  let primaryIp = '127.0.0.1';
-
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name]) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        addresses.push({ interface: name, ip: iface.address });
-        if (/wi-fi|wifi|wireless|wlan/i.test(name) || primaryIp === '127.0.0.1') {
-          primaryIp = iface.address;
-        }
-      }
-    }
-  }
-
-  const port = 49222;
-  const mobileUrl = `http://${primaryIp}:${port}/#mobile`;
-
-  return {
-    primaryIp,
-    port,
-    mobileUrl,
-    addresses,
-    connectedClients: sseClients.length
-  };
-}
-
-// Helper: Broadcast updated state to all connected Mobile Wi-Fi Clients (SSE Stream)
-function broadcastToSseClients(data) {
-  latestMasterState = { ...latestMasterState, ...data, timestamp: Date.now() };
-  const payload = `data: ${JSON.stringify(latestMasterState)}\n\n`;
-  sseClients = sseClients.filter(res => {
-    try {
-      res.write(payload);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  });
-}
-
-// Helper: Serve static web app files to Mobile Phones over Wi-Fi
-function serveStaticWebFile(req, res, distDir) {
-  let reqUrl = req.url.split('?')[0];
-  if (reqUrl === '/' || reqUrl === '/mobile' || reqUrl === '/#mobile') {
-    reqUrl = '/index.html';
-  }
-
-  let filePath = path.join(distDir, reqUrl);
-  if (!filePath.startsWith(distDir)) {
-    filePath = path.join(distDir, 'index.html');
-  }
-
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.join(distDir, 'index.html');
-  }
-
-  const ext = path.extname(filePath).toLowerCase();
-  const mimeTypes = {
-    '.html': 'text/html; charset=utf-8',
-    '.js': 'application/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.json': 'application/json; charset=utf-8',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.svg': 'image/svg+xml',
-    '.ico': 'image/x-icon',
-    '.woff2': 'font/woff2'
-  };
-
-  const contentType = mimeTypes[ext] || 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
-  fs.createReadStream(filePath).pipe(res);
-}
-
-// 1. Embedded HTTP & Wi-Fi Sync Server (Listens on 0.0.0.0 so Mobile on same Wi-Fi can sync)
+// 1. Embedded Local HTTP Server (Listens on 127.0.0.1 for Chrome Extension, PYQ Bank, & Coach APIs)
 function startLocalSyncServer() {
-  const distDir = path.join(__dirname, '../dist');
-
   httpServer = http.createServer((req, res) => {
-    // CORS headers so Mobile & Browser Extension can connect seamlessly
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -846,150 +580,7 @@ function startLocalSyncServer() {
 
     if (req.url === '/api/status' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', app: 'GATE_CSE_2027_DESKTOP', wifi: getWifiSyncInfo() }));
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/info' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(getWifiSyncInfo()));
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/status' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', wifi: getWifiSyncInfo(), state: latestMasterState }));
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/stream' && req.method === 'GET') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*'
-      });
-      res.write(`data: ${JSON.stringify(latestMasterState)}\n\n`);
-      sseClients.push(res);
-      req.on('close', () => {
-        sseClients = sseClients.filter(c => c !== res);
-      });
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/data' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        success: true,
-        appData: latestFullData,
-        timerState: latestMasterState,
-        wifi: getWifiSyncInfo(),
-        timestamp: Date.now()
-      }));
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/data' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => body += chunk);
-      req.on('end', () => {
-        try {
-          const payload = JSON.parse(body);
-          const incomingData = payload.appData || payload;
-          const merged = mergeAppData(latestFullData, incomingData);
-          persistFullData(merged);
-
-          // 1. Notify mainWindow so UI & state update seamlessly in real time
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('wifi-data-merged', merged);
-          }
-
-          // 2. Notify widgetWindow with updated today study progress
-          const todayStr = new Date().toISOString().split('T')[0];
-          const todayLog = (merged.logs && merged.logs[todayStr]) || { totalSeconds: 0 };
-          const widgetPayload = {
-            todaySeconds: todayLog.totalSeconds || 0,
-            targetHours: (merged.settings && merged.settings.dailyGoalHours) || 6
-          };
-          if (widgetWindow && !widgetWindow.isDestroyed()) {
-            widgetWindow.webContents.send('widget-state-sync', widgetPayload);
-          }
-          broadcastToSseClients(widgetPayload);
-
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true, appData: merged, timestamp: Date.now() }));
-        } catch (e) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: e.message }));
-        }
-      });
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/session' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => body += chunk);
-      req.on('end', () => {
-        try {
-          const { session, todayDate } = JSON.parse(body);
-          const dStr = todayDate || new Date().toISOString().split('T')[0];
-
-          if (!latestFullData) latestFullData = { logs: {}, settings: {}, progress: {} };
-          if (!latestFullData.logs) latestFullData.logs = {};
-
-          const curLog = latestFullData.logs[dStr] || { totalSeconds: 0, sessions: [] };
-          const newSessions = [session, ...(curLog.sessions || [])];
-          const newTotal = (curLog.totalSeconds || 0) + (session.durationSeconds || 0);
-
-          latestFullData.logs[dStr] = {
-            totalSeconds: newTotal,
-            sessions: newSessions
-          };
-          persistFullData(latestFullData);
-
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('wifi-data-merged', latestFullData);
-          }
-
-          const widgetPayload = {
-            todaySeconds: newTotal,
-            targetHours: (latestFullData.settings && latestFullData.settings.dailyGoalHours) || 6
-          };
-          if (widgetWindow && !widgetWindow.isDestroyed()) {
-            widgetWindow.webContents.send('widget-state-sync', widgetPayload);
-          }
-          broadcastToSseClients(widgetPayload);
-
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true, todaySeconds: newTotal }));
-        } catch (e) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: e.message }));
-        }
-      });
-      return;
-    }
-
-    if (req.url === '/api/wifi-sync/action' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => body += chunk);
-      req.on('end', () => {
-        try {
-          const actionPayload = JSON.parse(body);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('timer-action-from-widget', actionPayload);
-          }
-          if (widgetWindow && !widgetWindow.isDestroyed()) {
-            widgetWindow.webContents.send('widget-state-sync', actionPayload);
-          }
-          broadcastToSseClients(actionPayload);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true }));
-        } catch (e) {
-          res.writeHead(400);
-          res.end('Invalid JSON');
-        }
-      });
+      res.end(JSON.stringify({ status: 'ok', app: 'GATE_CSE_2027_DESKTOP' }));
       return;
     }
 
@@ -1180,12 +771,6 @@ function startLocalSyncServer() {
       return;
     }
 
-    // Serve Mobile Web Companion Application files over Wi-Fi
-    if (fs.existsSync(distDir)) {
-      serveStaticWebFile(req, res, distDir);
-      return;
-    }
-
     res.writeHead(404);
     res.end('Not Found');
   });
@@ -1200,10 +785,8 @@ function startLocalSyncServer() {
     }
   });
 
-  // Listen on 0.0.0.0 so Mobile Devices on the same Wi-Fi network can connect!
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    const info = getWifiSyncInfo();
-    console.log(`Desktop Extension & Mobile Wi-Fi Sync Server running at http://${info.primaryIp}:${PORT}`);
+  httpServer.listen(PORT, '127.0.0.1', () => {
+    console.log(`Desktop Extension & Local Coach API Server running at http://127.0.0.1:${PORT}`);
   });
 }
 
@@ -1260,15 +843,17 @@ function createMainWindow() {
 // 3. Desktop Home Screen Widget Window
 function createWidgetWindow() {
   const primaryDisplay = screen.getPrimaryDisplay();
-  const { width, height } = primaryDisplay.workAreaSize;
+  const { x: waX, y: waY, width, height } = primaryDisplay.workArea;
 
   widgetWindow = new BrowserWindow({
     width: 320,
-    height: 210,
-    x: width - 340, // Position at bottom-right of desktop screen
-    y: height - 230,
+    height: 236,
+    x: waX + width - 340, // Position at bottom-right of desktop work area
+    y: waY + height - 256,
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: false,
     resizable: false,
@@ -1306,6 +891,27 @@ ipcMain.on('hide-widget', () => {
   if (widgetWindow) widgetWindow.hide();
 });
 
+ipcMain.on('resize-widget', (_event, { width, height } = {}) => {
+  if (!widgetWindow || widgetWindow.isDestroyed()) return;
+  const targetW = Math.max(260, Math.min(480, Math.round(Number(width) || 320)));
+  const targetH = Math.max(68, Math.min(540, Math.round(Number(height) || 236)));
+  try {
+    const curr = widgetWindow.getBounds();
+    const display = screen.getDisplayMatching(curr);
+    const wa = display.workArea;
+    // Pin bottom-right corner so expanding Settings grows upward cleanly above taskbar
+    let nextX = curr.x + curr.width - targetW;
+    let nextY = curr.y + curr.height - targetH;
+    nextX = Math.max(wa.x, Math.min(nextX, wa.x + wa.width - targetW));
+    nextY = Math.max(wa.y, Math.min(nextY, wa.y + wa.height - targetH));
+    widgetWindow.setResizable(true);
+    widgetWindow.setBounds({ x: nextX, y: nextY, width: targetW, height: targetH });
+    widgetWindow.setResizable(false);
+  } catch (e) {
+    console.warn('[Widget resize error]:', e.message);
+  }
+});
+
 ipcMain.on('open-main-window', () => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1323,10 +929,6 @@ ipcMain.on('minimize-window', (event) => {
 ipcMain.on('close-window', (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (win) win.close();
-});
-
-ipcMain.handle('get-wifi-sync-info', () => {
-  return getWifiSyncInfo();
 });
 
 ipcMain.handle('get-sync-store-data', () => {
@@ -1419,7 +1021,6 @@ ipcMain.on('sync-state-to-widget', (_event, state) => {
   if (widgetWindow && !widgetWindow.isDestroyed()) {
     widgetWindow.webContents.send('widget-state-sync', state);
   }
-  broadcastToSseClients(state);
 });
 
 ipcMain.on('trigger-timer-toggle', () => {
@@ -1432,7 +1033,6 @@ ipcMain.on('trigger-timer-action', (_event, payload) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('timer-action-from-widget', payload);
   }
-  broadcastToSseClients(payload);
 });
 
 ipcMain.on('show-streak-warning', (_event, { todayHours }) => {

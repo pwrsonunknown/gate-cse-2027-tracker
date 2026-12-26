@@ -21,8 +21,7 @@ import {
   Sparkles,
   Video,
   Clock,
-  ExternalLink,
-  Wifi
+  ExternalLink
 } from 'lucide-react';
 import { playChimeSound, playClickSound, startAmbientSound, stopAmbientSound } from '../utils/audio';
 import { GATE_CSE_SYLLABUS } from '../data/syllabus';
@@ -49,6 +48,7 @@ export default function TimerSuite({
   onPausePomo,
   onStartStopwatch,
   onPauseStopwatch,
+  onFinishStopwatch,
   onPauseAllTimers,
   onResetTimer,
   secondsLeft,
@@ -59,7 +59,6 @@ export default function TimerSuite({
   setStopwatchSeconds,
   cutoffStrikes = 0,
   onRegisterCutoffStrike,
-  onOpenWifiSync,
   onSyncSubjectTopic
 }) {
   const [zenMode, setZenMode] = useState(false);
@@ -336,18 +335,6 @@ export default function TimerSuite({
             <span>+ Log Offline</span>
           </button>
 
-          {/* Wi-Fi Mobile Sync Button */}
-          {onOpenWifiSync && (
-            <button
-              onClick={onOpenWifiSync}
-              title="Sync Live Timing with Mobile Phone over Wi-Fi"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 hover:text-white text-xs font-semibold transition-all cursor-pointer shadow-sm"
-            >
-              <Wifi className="w-3.5 h-3.5 text-blue-400 animate-pulse" />
-              <span>Wi-Fi Mobile Sync</span>
-            </button>
-          )}
-
           {/* Fullscreen Zen Mode */}
           <button
             onClick={() => setZenMode(true)}
@@ -545,15 +532,15 @@ export default function TimerSuite({
           {timerMode === 'stopwatch' && stopwatchSeconds >= 60 && (
             <button
               onClick={() => {
-                onSessionComplete({
-                  subjectId: selectedSubject,
-                  topicName: selectedTopic || "GATE Deep Work",
-                  durationSeconds: stopwatchSeconds,
-                  mode: "Stopwatch Deep Work",
-                  note: sessionNote
-                });
-                if (setStopwatchSeconds) setStopwatchSeconds(0);
-                if (onPauseStopwatch) onPauseStopwatch();
+                if (onFinishStopwatch) {
+                  onFinishStopwatch({
+                    subjectId: selectedSubject,
+                    topicName: selectedTopic || "GATE Deep Work",
+                    note: sessionNote
+                  });
+                } else if (onResetTimer) {
+                  onResetTimer();
+                }
               }}
               title="Save Stopwatch Session Now"
               className="p-3.5 rounded-2xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-600/30 transition-all transform active:scale-95 cursor-pointer"

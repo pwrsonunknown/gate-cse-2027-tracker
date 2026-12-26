@@ -59,19 +59,94 @@ function hasMeaningfulProgress(data) {
   return logDays > 0 || progCount > 5 || oneShots > 0 || sprints;
 }
 
+const LOGS_REPAIR_VERSION = 2;
+
+const isStopwatchMode = (mode) => /stopwatch|deep\s*work/i.test(String(mode || ''));
+
+function dedupeDaySessions(sessions = []) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return [];
+  const valid = sessions.filter((s) => s && Number(s.durationSeconds) > 0);
+  const asc = [...valid].sort((a, b) => Date.parse(a.timestamp || 0) - Date.parse(b.timestamp || 0));
+
+  const seenIds = new Set();
+  const kept = [];
+
+  for (const s of asc) {
+    if (s.id && seenIds.has(s.id)) continue;
+    const dur = Math.round(Number(s.durationSeconds));
+    const ts = Date.parse(s.timestamp || 0);
+    const sw = isStopwatchMode(s.mode);
+    const isFinishCall = s.mode === 'Stopwatch Deep Work';
+
+    if (isFinishCall && kept.length > 0) {
+      const priorSwSum = kept.filter((k) => isStopwatchMode(k.mode)).reduce((a, k) => a + k.durationSeconds, 0);
+      const hasCumulMatch = asc.some((other) => other !== s && other.mode === 'Deep Work (Stopwatch)'
+        && Math.abs(Date.parse(other.timestamp || 0) - ts) <= 5000
+        && (Math.round(Number(other.durationSeconds)) === dur
+          || priorSwSum + Math.round(Number(other.durationSeconds)) === dur
+          || kept.some((k) => isStopwatchMode(k.mode) && k.durationSeconds + Math.round(Number(other.durationSeconds)) === dur)));
+      if (hasCumulMatch) continue;
+    }
+
+    const isDupe = kept.some((prev) => {
+      const prevDur = Math.round(Number(prev.durationSeconds));
+      if (prevDur !== dur) return false;
+      const prevTs = Date.parse(prev.timestamp || 0);
+      const dt = Math.abs(ts - prevTs);
+      const sameModeFamily = sw === isStopwatchMode(prev.mode);
+      if (sameModeFamily && dt <= 5000 && (s.mode || '') !== 'Offline / Manual Log' && (prev.mode || '') !== 'Offline / Manual Log') {
+        return true;
+      }
+      if (sw && isStopwatchMode(prev.mode) && isFinishCall && dur >= 60 && dt < dur * 1000) {
+        return true;
+      }
+      return false;
+    });
+
+    if (isDupe) continue;
+    if (s.id) seenIds.add(s.id);
+    kept.push({ ...s, durationSeconds: dur });
+  }
+
+  return kept.sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+}
+
+function dedupeStudyLogs(logs = {}) {
+  const out = {};
+  for (const [dateKey, entry] of Object.entries(logs || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    const sessions = dedupeDaySessions(entry.sessions || []);
+    const totalSeconds = sessions.length > 0
+      ? sessions.reduce((acc, s) => acc + (Number(s.durationSeconds) || 0), 0)
+      : Number(entry.totalSeconds || 0);
+    out[dateKey] = { totalSeconds, sessions };
+  }
+  return out;
+}
+
 function mergeSafePreservingProgress(existing, incoming) {
   if (!existing) return incoming;
   if (!incoming) return existing;
-  // Never wipe existing study logs, progress, oneShots, mistakes, or solved PYQs if incoming looks unhydrated/blank
+  const existingLogsVer = Number(existing.logsVersion || 0);
+  const incomingLogsVer = Number(incoming.logsVersion || 0);
   const existingLogs = existing.logs || {};
   const incomingLogs = incoming.logs || {};
-  const mergedLogs = { ...existingLogs };
-  for (const [k, v] of Object.entries(incomingLogs)) {
-    const prevSecs = mergedLogs[k]?.totalSeconds || 0;
-    const nextSecs = v?.totalSeconds || 0;
-    if (!mergedLogs[k] || nextSecs >= prevSecs) {
-      mergedLogs[k] = v;
+
+  let mergedLogs;
+  if (existingLogsVer >= LOGS_REPAIR_VERSION && incomingLogsVer < existingLogsVer) {
+    mergedLogs = dedupeStudyLogs(existingLogs);
+  } else if (incomingLogsVer > existingLogsVer) {
+    mergedLogs = dedupeStudyLogs(incomingLogs);
+  } else {
+    mergedLogs = { ...existingLogs };
+    for (const [k, v] of Object.entries(incomingLogs)) {
+      const prevSecs = mergedLogs[k]?.totalSeconds || 0;
+      const nextSecs = v?.totalSeconds || 0;
+      if (!mergedLogs[k] || nextSecs >= prevSecs) {
+        mergedLogs[k] = v;
+      }
     }
+    mergedLogs = dedupeStudyLogs(mergedLogs);
   }
 
   const mergedProgress = { ...(existing.progress || {}) };
@@ -94,7 +169,8 @@ function mergeSafePreservingProgress(existing, incoming) {
   return {
     ...existing,
     ...incoming,
-    logs: Object.keys(mergedLogs).length > 0 ? mergedLogs : (incoming.logs || {}),
+    logsVersion: Math.max(existingLogsVer, incomingLogsVer, LOGS_REPAIR_VERSION),
+    logs: Object.keys(mergedLogs).length > 0 ? mergedLogs : dedupeStudyLogs(incoming.logs || {}),
     progress: Object.keys(mergedProgress).length > 0 ? mergedProgress : (incoming.progress || {}),
     oneShots: (incoming.oneShots?.length || 0) >= (existing.oneShots?.length || 0)
       ? incoming.oneShots
@@ -363,8 +439,11 @@ function computeDynamicEodPlan({ storeData, bridge, existingPlan = {}, override 
 
 module.exports = {
   SUBJECT_META,
+  LOGS_REPAIR_VERSION,
   getIstParts,
   hasMeaningfulProgress,
+  dedupeDaySessions,
+  dedupeStudyLogs,
   mergeSafePreservingProgress,
   buildCoachBridge,
   readJsonSafe,

@@ -1,4 +1,5 @@
 // Shared PYQ Bank, Answer Grading, Screenshot Upload, & Coach Bridge Helpers
+import { getLocalDateKey } from './storage';
 
 export function normalizeAnswer(raw, qType) {
   let s = String(raw || '')
@@ -225,23 +226,28 @@ export async function runEodMissionRefresh(payload = {}) {
   return res.json();
 }
 
-export function buildMistakeEntry(q, userAnswer, qSeconds = 0) {
-  const ansStr = userAnswer || '?';
+export function buildMistakeEntry(q, userAnswer, qSeconds = 0, opts = {}) {
+  const ansStr = opts.userAnswerOverride || userAnswer || (opts.unattempted ? 'Unattempted' : '?');
   const keyStr = q.answer || '?';
+  const defaultRemedy = opts.unattempted
+    ? (q.hint || q.solution
+        ? `Unattempted in timed exam — ${q.hint || q.solution}`
+        : 'Unattempted in timed exam — review concept & re-solve in Mistake Vault.')
+    : (q.hint || q.solution || 'Review solution & book formula.');
   return {
-    id: `err_${q.id}_${Date.now()}`,
+    id: `err_${q.id}_${Date.now()}${opts.idSuffix !== undefined ? `_${opts.idSuffix}` : ''}`,
     bankQuestionId: q.id,
     subjectId: q.subjectId || 'dbms',
-    topicName: `${q.chapterTitle} · Q${q.qNum}`,
+    topicName: `${q.chapterTitle} · Q${q.qNum}${opts.topicSuffix || ''}`,
     userAnswer: ansStr,
     correctAnswer: keyStr,
     questionSnippet: (q.stem || '').slice(0, 200),
-    category: qSeconds > 180 ? 'time' : 'conceptual',
-    remedy: (q.hint || q.solution || 'Review solution & book formula.').slice(0, 240),
+    category: opts.category || (opts.unattempted || qSeconds > 180 ? 'time' : 'conceptual'),
+    remedy: (opts.remedy || defaultRemedy).slice(0, 240),
     attemptCount: 1,
     failCount: 1,
-    attemptHistory: [{ date: new Date().toISOString().split('T')[0], answer: ansStr, correct: false }],
-    date: new Date().toISOString().split('T')[0],
+    attemptHistory: [{ date: getLocalDateKey(), answer: ansStr, correct: false }],
+    date: getLocalDateKey(),
     resolved: false
   };
 }

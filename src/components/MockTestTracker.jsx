@@ -13,6 +13,7 @@ import {
   BarChart3
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import { getLocalDateKey } from '../utils/storage';
 
 export default function MockTestTracker({ 
   mockTests, 
@@ -26,7 +27,7 @@ export default function MockTestTracker({
     name: '',
     platform: 'Made Easy OTS',
     type: 'subject',
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalDateKey(),
     totalMarks: 50,
     marksObtained: '',
     negativeMarks: 0,
@@ -61,7 +62,7 @@ export default function MockTestTracker({
       name: '',
       platform: 'Made Easy OTS',
       type: 'subject',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateKey(),
       totalMarks: 50,
       marksObtained: '',
       negativeMarks: 0,

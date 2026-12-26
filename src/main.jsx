@@ -54,6 +54,9 @@ class ErrorBoundary extends React.Component {
 }
 
 const isWidgetHash = window.location.hash === '#widget';
+if (isWidgetHash) {
+  document.documentElement.classList.add('widget-mode');
+}
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

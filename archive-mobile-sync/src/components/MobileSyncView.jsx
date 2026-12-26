@@ -30,6 +30,7 @@ export default function MobileSyncView() {
     isStopwatchRunning: false,
     timerMode: 'pomodoro',
     runningMode: 'pomodoro',
+    pomoPhase: 'work',
     secondsLeft: 1500,
     stopwatchSeconds: 0,
     formattedDisplay: '25:00',
@@ -70,17 +71,19 @@ export default function MobileSyncView() {
 
       worker = createBackgroundTimerWorker(() => {
         setSyncState(prev => {
-          if (prev.timerMode === 'stopwatch') {
+          const mode = prev.runningMode || prev.timerMode || 'pomodoro';
+          if (mode === 'stopwatch') {
             return {
               ...prev,
               stopwatchSeconds: (prev.stopwatchSeconds || 0) + 1,
               todaySeconds: (prev.todaySeconds || 0) + 1
             };
           } else {
+            const isWork = (prev.pomoPhase || 'work') === 'work';
             return {
               ...prev,
               secondsLeft: Math.max(0, (prev.secondsLeft || 1500) - 1),
-              todaySeconds: (prev.todaySeconds || 0) + 1
+              todaySeconds: (prev.todaySeconds || 0) + (isWork ? 1 : 0)
             };
           }
         });

@@ -11,10 +11,7 @@ import {
   ExternalLink,
   ShieldCheck,
   Sparkles,
-  RefreshCw,
-  BookOpen,
-  Wifi,
-  Heart
+  BookOpen
 } from 'lucide-react';
 import { exportBackupJSON, importBackupJSON } from '../utils/storage';
 import { getCoachConfig, saveCoachConfig } from '../utils/pyqBankClient';
@@ -28,11 +25,7 @@ export default function Header({
   allData,
   onDataImported,
   streakDays,
-  onOpenWifiSync,
-  onOpenMultiSync,
-  masterTimer,
-  supporterUnlocked,
-  onOpenSupport
+  masterTimer
 }) {
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
   const [showSettings, setShowSettings] = useState(false);
@@ -109,23 +102,11 @@ export default function Header({
             </div>
             <div>
               <span className="font-extrabold text-lg text-white tracking-tight">GATE CSE 2027</span>
-              {supporterUnlocked && (
-                <span className="ml-2 text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 align-middle">
-                  Supporter
-                </span>
-              )}
             </div>
           </div>
 
           {/* Quick links on mobile / desktop */}
           <div className="flex md:hidden items-center gap-2">
-            <button
-              onClick={onOpenSupport}
-              title="Support Indie Developer"
-              className="p-2 rounded-xl glass-pill bg-amber-500/10 border border-amber-500/35 text-amber-300 hover:text-amber-200"
-            >
-              <Heart className="w-4 h-4 fill-amber-400 text-amber-400" />
-            </button>
             <button 
               onClick={() => setShowSettings(true)}
               className="p-2 rounded-xl glass-pill text-slate-300 hover:text-white"
@@ -261,39 +242,8 @@ export default function Header({
             <ExternalLink className="w-3 h-3 group-hover:translate-x-0.5 transition-transform text-cyan-400" />
           </a>
 
-          {/* Multi-Sync Hub Direct Menu Button */}
-          <button
-            onClick={onOpenMultiSync}
-            title="Open Multi-Sync Hub (Auto-Sync via WebRTC P2P, Wi-Fi LAN, USB Cable & Cloud Relay)"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl glass-pill bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 hover:text-white transition-all text-xs font-bold group cursor-pointer shadow-sm"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400 group-hover:rotate-180 transition-transform duration-700" />
-            <span className="flex items-center gap-1.5">
-              <span>Auto-Sync Hub</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-            </span>
-          </button>
-
-          {/* Wi-Fi Mobile Sync Button */}
-          <button
-            onClick={onOpenWifiSync}
-            title="Sync Timer & Study Sessions with Mobile Phone over Wi-Fi"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl glass-pill bg-blue-500/10 hover:bg-blue-500/20 border-blue-500/30 text-blue-300 hover:text-white transition-all text-xs font-semibold group cursor-pointer"
-          >
-            <Wifi className="w-3.5 h-3.5 text-blue-400 group-hover:scale-110 transition-transform" />
-            <span>Wi-Fi Mobile Sync</span>
-          </button>
-
-          {/* Backup / Export / Import / Support */}
+          {/* Backup / Export / Import */}
           <div className="hidden md:flex items-center gap-1.5">
-            <button
-              onClick={onOpenSupport}
-              title="Support Indie Developer"
-              className="flex items-center gap-1 px-2.5 py-2 rounded-2xl glass-pill bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-amber-300 hover:text-amber-200 text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-              <span>Support</span>
-            </button>
             <button
               onClick={() => setShowBackup(true)}
               title="Backup or Restore Study Data"

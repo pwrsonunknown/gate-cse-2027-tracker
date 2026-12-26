@@ -17,6 +17,7 @@ const ignorePatterns = [
   '^/\\.github($|/)',
   '^/\\.git($|/)',
   '^/release-v2\\.0($|/)',
+  '^/archive-mobile-sync($|/)',
   '^/scripts($|/)',
   '\\.apk$',
   '\\.aab$',

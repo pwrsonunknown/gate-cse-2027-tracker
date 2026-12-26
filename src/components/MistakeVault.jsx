@@ -13,6 +13,7 @@ import {
   ArrowUpDown
 } from 'lucide-react';
 import { GATE_CSE_SYLLABUS } from '../data/syllabus';
+import { getLocalDateKey } from '../utils/storage';
 import ConfirmModal from './ConfirmModal';
 import {
   answersMatch,
@@ -134,7 +135,7 @@ export default function MistakeVault({
       attemptCount: 1,
       failCount: 1,
       attemptHistory: [],
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateKey(),
       resolved: false
     });
     setShowAddModal(false);

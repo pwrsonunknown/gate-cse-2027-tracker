@@ -460,6 +460,27 @@ export function mergeCoachPayload(local = {}, incoming = {}) {
       mergedDays[dateKey] = incDay;
       continue;
     }
+    const locRep = locDay.replacedAt ? Date.parse(locDay.replacedAt) : 0;
+    const incRep = incDay.replacedAt ? Date.parse(incDay.replacedAt) : 0;
+    if (incRep > locRep) {
+      const locMap = new Map(locDay.blocks.map((b) => [b.id, b]));
+      const reconciled = (incDay.blocks || []).map((ib) => {
+        const lb = locMap.get(ib.id);
+        if (!lb) return ib;
+        const lTime = lb.updatedAt ? Date.parse(lb.updatedAt) : 0;
+        const iTime = ib.updatedAt ? Date.parse(ib.updatedAt) : 0;
+        return lTime > Math.max(iTime, incRep) ? { ...ib, status: lb.status, note: lb.note, updatedAt: lb.updatedAt } : ib;
+      });
+      mergedDays[dateKey] = {
+        ...locDay,
+        ...incDay,
+        blocks: reconciled.sort((a, b) => (a.start || '').localeCompare(b.start || ''))
+      };
+      continue;
+    }
+    if (locRep > incRep) {
+      continue;
+    }
     const blockMap = new Map(locDay.blocks.map((b) => [b.id, b]));
     for (const ib of incDay.blocks || []) {
       const lb = blockMap.get(ib.id);

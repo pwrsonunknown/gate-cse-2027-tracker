@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   isDesktop: true,
   toggleWidget: () => ipcRenderer.send('toggle-widget'),
   hideWidget: () => ipcRenderer.send('hide-widget'),
+  resizeWidget: (bounds) => ipcRenderer.send('resize-widget', bounds),
   openMainWindow: () => ipcRenderer.send('open-main-window'),
   minimizeWindow: () => ipcRenderer.send('minimize-window'),
   closeWindow: () => ipcRenderer.send('close-window'),
@@ -19,7 +20,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   triggerSentinelAlert: (payload) => ipcRenderer.send('sentinel-alert', payload),
   onSentinelAlertBroadcast: (callback) => ipcRenderer.on('sentinel-alert-broadcast', (_event, value) => callback(value)),
   onForcePauseTimer: (callback) => ipcRenderer.on('force-pause-timer', () => callback()),
-  getWifiSyncInfo: () => ipcRenderer.invoke('get-wifi-sync-info'),
   getSyncStoreData: () => ipcRenderer.invoke('get-sync-store-data'),
   getPyqBankIndex: () => ipcRenderer.invoke('get-pyq-bank-index'),
   getPyqBankQuestions: (query) => ipcRenderer.invoke('get-pyq-bank-questions', query),
@@ -33,6 +33,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onCoachStoreUpdated: (callback) => ipcRenderer.on('coach-store-updated', (_event, value) => callback(value)),
   onCoachMissionUpdated: (callback) => ipcRenderer.on('coach-mission-updated', (_event, value) => callback(value)),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
-  pushAppDataToElectron: (data) => ipcRenderer.send('save-full-data', data),
-  onWifiDataMerged: (callback) => ipcRenderer.on('wifi-data-merged', (_event, value) => callback(value))
+  pushAppDataToElectron: (data) => ipcRenderer.send('save-full-data', data)
 });
