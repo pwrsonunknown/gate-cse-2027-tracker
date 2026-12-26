@@ -10,68 +10,17 @@ import {
   Clock,
   AlertTriangle,
   ShieldAlert,
-  SlidersHorizontal,
-  RotateCcw,
-  Eye,
-  Check
+  Eye
 } from 'lucide-react';
 import { evaluateInterruption } from '../utils/interruptionClassifier';
-
-const WIDGET_PREFS_KEY = 'gate2027_widget_prefs_v2';
-
-const DEFAULT_WIDGET_PREFS = {
-  bgOpacity: 28,
-  textOpacity: 96,
-  textColor: '#f8fafc',
-  showTransparencyBar: true,
-  showSubjectPill: true,
-  showCountdown: true,
-  showFocusTimer: true,
-  showDailyGoal: true,
-  showTopicNote: true,
-  showStreak: true,
-  showExamGoal: true,
-  showControls: true
-};
-
-const TEXT_COLOR_SWATCHES = [
-  { label: 'Frost White', value: '#f8fafc' },
-  { label: 'Crimson', value: '#f87171' },
-  { label: 'OMEN Cyan', value: '#22d3ee' },
-  { label: 'Emerald', value: '#34d399' },
-  { label: 'Amber', value: '#fbbf24' },
-  { label: 'Violet', value: '#c084fc' },
-  { label: 'Magenta', value: '#f472b6' },
-  { label: 'Electric Blue', value: '#60a5fa' }
-];
-
-const FEATURE_TOGGLES = [
-  { key: 'showCountdown', label: 'Target 2027' },
-  { key: 'showFocusTimer', label: 'Focus Timer' },
-  { key: 'showDailyGoal', label: "Today's Goal" },
-  { key: 'showTopicNote', label: 'Active Topic' },
-  { key: 'showSubjectPill', label: 'Subject Pill' },
-  { key: 'showStreak', label: 'Streak Badge' },
-  { key: 'showExamGoal', label: 'ExamGoal Link' },
-  { key: 'showControls', label: 'Focus / Pause' },
-  { key: 'showTransparencyBar', label: 'Opacity Bar' }
-];
-
-function loadWidgetPrefs() {
-  try {
-    const raw = localStorage.getItem(WIDGET_PREFS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_WIDGET_PREFS,
-        ...parsed,
-        bgOpacity: Math.max(0, Math.min(100, Number(parsed.bgOpacity ?? DEFAULT_WIDGET_PREFS.bgOpacity))),
-        textOpacity: Math.max(15, Math.min(100, Number(parsed.textOpacity ?? DEFAULT_WIDGET_PREFS.textOpacity)))
-      };
-    }
-  } catch { }
-  return { ...DEFAULT_WIDGET_PREFS };
-}
+import {
+  WIDGET_PREFS_KEY,
+  loadWidgetPrefs,
+  normalizeWidgetPrefs,
+  saveWidgetPrefs,
+  resolveInitialWidgetState,
+  resolveSubjectShort
+} from '../utils/widgetPrefs';
 
 export default function DesktopWidget({
   todaySeconds,
@@ -80,24 +29,26 @@ export default function DesktopWidget({
 }) {
   const containerRef = useRef(null);
   const [prefs, setPrefs] = useState(loadWidgetPrefs);
-  const [showSettings, setShowSettings] = useState(false);
+  const [initialSync] = useState(resolveInitialWidgetState);
 
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
-  const [isRunning, setIsRunning] = useState(false);
-  const [, setIsPomoRunning] = useState(false);
-  const [, setIsStopwatchRunning] = useState(false);
-  const [timerMode, setTimerMode] = useState('pomodoro');
-  const [runningMode, setRunningMode] = useState('pomodoro');
-  const [pomoPhase, setPomoPhase] = useState('work');
-  const [activeSubjectName, setActiveSubjectName] = useState('');
-  const [activeSessionTopic, setActiveSessionTopic] = useState('GATE CSE Focus');
-  const [liveSecondsLeft, setLiveSecondsLeft] = useState(25 * 60);
-  const [stopwatchSeconds, setStopwatchSeconds] = useState(0);
-  const [, setFormattedDisplay] = useState('25:00');
+  const [isRunning, setIsRunning] = useState(initialSync.isRunning);
+  const [, setIsPomoRunning] = useState(initialSync.isPomoRunning);
+  const [, setIsStopwatchRunning] = useState(initialSync.isStopwatchRunning);
+  const [timerMode, setTimerMode] = useState(initialSync.timerMode);
+  const [runningMode, setRunningMode] = useState(initialSync.runningMode);
+  const [pomoPhase, setPomoPhase] = useState(initialSync.pomoPhase);
+  const [activeSubjectName, setActiveSubjectName] = useState(initialSync.activeSubjectName);
+  const [activeSessionTopic, setActiveSessionTopic] = useState(initialSync.activeTopic);
+  const [liveSecondsLeft, setLiveSecondsLeft] = useState(
+    initialSync.secondsLeft ?? ((settings?.pomodoroWorkMins || 25) * 60)
+  );
+  const [stopwatchSeconds, setStopwatchSeconds] = useState(initialSync.stopwatchSeconds ?? 0);
+  const [, setFormattedDisplay] = useState(initialSync.formattedDisplay || '25:00');
 
-  const [liveTodaySeconds, setLiveTodaySeconds] = useState(todaySeconds || 0);
-  const [liveTargetHours, setLiveTargetHours] = useState(settings?.dailyGoalHours || 6);
-  const [liveStreakDays, setLiveStreakDays] = useState(streakDays || 0);
+  const [liveTodaySeconds, setLiveTodaySeconds] = useState(initialSync.todaySeconds ?? todaySeconds ?? 0);
+  const [liveTargetHours, setLiveTargetHours] = useState(initialSync.targetHours ?? settings?.dailyGoalHours ?? 6);
+  const [liveStreakDays, setLiveStreakDays] = useState(initialSync.streakDays ?? streakDays ?? 0);
 
   const [showPauseModal, setShowPauseModal] = useState(false);
   const [selectedReasons, setSelectedReasons] = useState([]);
@@ -106,13 +57,7 @@ export default function DesktopWidget({
   const [sentinelAlert, setSentinelAlert] = useState(null);
 
   const updatePrefs = (patch) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(WIDGET_PREFS_KEY, JSON.stringify(next));
-      } catch { }
-      return next;
-    });
+    setPrefs((prev) => saveWidgetPrefs({ ...prev, ...patch }));
   };
 
   useEffect(() => {
@@ -166,6 +111,8 @@ export default function DesktopWidget({
   }, [isRunning, runningMode, timerMode, pomoPhase]);
 
   useEffect(() => {
+    let offPrefsIpc = null;
+
     if (window.electronAPI) {
       window.electronAPI.onWidgetStateUpdate((state) => {
         if (state.isRunning !== undefined) setIsRunning(state.isRunning);
@@ -174,7 +121,11 @@ export default function DesktopWidget({
         if (state.timerMode) setTimerMode(state.timerMode);
         if (state.runningMode) setRunningMode(state.runningMode);
         if (state.pomoPhase) setPomoPhase(state.pomoPhase);
-        if (state.activeSubjectName !== undefined) setActiveSubjectName(state.activeSubjectName);
+        if (typeof state.activeSubjectName === 'string' && state.activeSubjectName.trim()) {
+          setActiveSubjectName(state.activeSubjectName.trim());
+        } else if (state.activeTopic) {
+          setActiveSubjectName(resolveSubjectShort(state.activeTopic));
+        }
         if (state.activeTopic) setActiveSessionTopic(state.activeTopic);
         if (state.secondsLeft !== undefined) setLiveSecondsLeft(state.secondsLeft);
         if (state.stopwatchSeconds !== undefined) setStopwatchSeconds(state.stopwatchSeconds);
@@ -183,6 +134,12 @@ export default function DesktopWidget({
         if (state.targetHours !== undefined) setLiveTargetHours(state.targetHours);
         if (state.streakDays !== undefined) setLiveStreakDays(state.streakDays);
       });
+
+      if (window.electronAPI.onWidgetPrefsUpdate) {
+        offPrefsIpc = window.electronAPI.onWidgetPrefsUpdate((incoming) => {
+          if (incoming) setPrefs(normalizeWidgetPrefs(incoming));
+        });
+      }
 
       if (window.electronAPI.onForcePauseTimer) {
         window.electronAPI.onForcePauseTimer(() => {
@@ -213,7 +170,11 @@ export default function DesktopWidget({
             if (val.timerMode) setTimerMode(val.timerMode);
             if (val.runningMode) setRunningMode(val.runningMode);
             if (val.pomoPhase) setPomoPhase(val.pomoPhase);
-            if (val.activeSubjectName !== undefined) setActiveSubjectName(val.activeSubjectName);
+            if (typeof val.activeSubjectName === 'string' && val.activeSubjectName.trim()) {
+              setActiveSubjectName(val.activeSubjectName.trim());
+            } else if (val.activeTopic) {
+              setActiveSubjectName(resolveSubjectShort(val.activeTopic));
+            }
             if (val.activeTopic) setActiveSessionTopic(val.activeTopic);
             if (val.secondsLeft !== undefined) setLiveSecondsLeft(val.secondsLeft);
             if (val.stopwatchSeconds !== undefined) setStopwatchSeconds(val.stopwatchSeconds);
@@ -223,6 +184,9 @@ export default function DesktopWidget({
             if (val.streakDays !== undefined) setLiveStreakDays(val.streakDays);
           }
         } catch { }
+      } else if (e.key === 'gate2027_active_session_goal' && e.newValue) {
+        setActiveSessionTopic(e.newValue);
+        setActiveSubjectName(resolveSubjectShort(e.newValue));
       } else if (e.key === 'gate2027_sentinel_alert') {
         try {
           const val = JSON.parse(e.newValue);
@@ -235,15 +199,18 @@ export default function DesktopWidget({
         } catch { }
       } else if (e.key === WIDGET_PREFS_KEY && e.newValue) {
         try {
-          setPrefs({ ...DEFAULT_WIDGET_PREFS, ...JSON.parse(e.newValue) });
+          setPrefs(normalizeWidgetPrefs(JSON.parse(e.newValue)));
         } catch { }
       }
     };
     window.addEventListener('storage', handleStorageEvent);
-    return () => window.removeEventListener('storage', handleStorageEvent);
+    return () => {
+      window.removeEventListener('storage', handleStorageEvent);
+      if (typeof offPrefsIpc === 'function') offPrefsIpc();
+    };
   }, []);
 
-  // Dynamically resize Electron widget window to hug visible sections / open settings cleanly
+  // Dynamically resize Electron widget window to hug visible HUD elements cleanly
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el || !window.electronAPI?.resizeWidget) return;
@@ -257,7 +224,7 @@ export default function DesktopWidget({
     const ro = new ResizeObserver(pushBounds);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [prefs, showSettings, showPauseModal, sentinelAlert]);
+  }, [prefs, showPauseModal, sentinelAlert]);
 
   const dispatchActionToMain = (action, payload = {}) => {
     const data = { action, ...payload, timestamp: Date.now() };
@@ -349,12 +316,12 @@ export default function DesktopWidget({
   ];
 
   // OMEN-style independent Background vs Text opacity math
-  const bgAlpha = showSettings ? 0.92 : prefs.bgOpacity / 100;
-  const borderAlpha = showSettings ? 0.25 : (prefs.bgOpacity === 0 ? 0.06 : Math.min(0.32, 0.08 + bgAlpha * 0.28));
-  const dividerAlpha = showSettings ? 0.16 : Math.min(0.24, bgAlpha * 0.35);
+  const bgAlpha = prefs.bgOpacity / 100;
+  const borderAlpha = prefs.bgOpacity === 0 ? 0.06 : Math.min(0.32, 0.08 + bgAlpha * 0.28);
+  const dividerAlpha = Math.min(0.24, bgAlpha * 0.35);
   const cardAlpha = Math.min(0.75, bgAlpha * 1.15);
   const cardBorderAlpha = prefs.bgOpacity === 0 ? 0 : Math.min(0.22, 0.04 + bgAlpha * 0.22);
-  const textAlpha = showSettings ? 1 : prefs.textOpacity / 100;
+  const textAlpha = prefs.textOpacity / 100;
   const isCustomColor = prefs.textColor && prefs.textColor.toLowerCase() !== '#f8fafc';
   const hudShadow = prefs.bgOpacity < 55 ? '0 1px 4px rgba(0, 0, 0, 0.95)' : 'none';
 
@@ -413,17 +380,6 @@ export default function DesktopWidget({
         {/* Action Controls */}
         <div className="flex items-center gap-0.5 shrink-0" style={{ WebkitAppRegion: 'no-drag' }}>
           <button
-            onClick={() => setShowSettings((prev) => !prev)}
-            title="Customize Overlay & Opacity"
-            className={`p-1 rounded transition-colors ${
-              showSettings
-                ? 'text-cyan-300 bg-cyan-500/20'
-                : 'text-slate-300/80 hover:text-white hover:bg-white/10'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-          </button>
-          <button
             onClick={handleOpenMain}
             title="Open Full Tracker Window"
             className="p-1 rounded text-slate-300/80 hover:text-white hover:bg-white/10 transition-colors"
@@ -440,123 +396,8 @@ export default function DesktopWidget({
         </div>
       </div>
 
-      {/* OMEN-Style Overlay Customize & Opacity Panel OR Sentinel Alert OR Pause Overlay OR Normal HUD */}
-      {showSettings ? (
-        <div className="flex flex-col gap-2.5 text-slate-100" style={{ WebkitAppRegion: 'no-drag' }}>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-extrabold tracking-tight text-white">Overlay Settings</span>
-              <button
-                onClick={() => updatePrefs({ ...DEFAULT_WIDGET_PREFS })}
-                title="Reset to defaults"
-                className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-cyan-300 transition-colors"
-              >
-                <RotateCcw className="w-3 h-3" />
-              </button>
-            </div>
-            <button
-              onClick={() => setShowSettings(false)}
-              className="px-2 py-0.5 rounded-md bg-cyan-600/90 hover:bg-cyan-500 text-white text-[10px] font-bold flex items-center gap-1"
-            >
-              <Check className="w-3 h-3" />
-              <span>Done</span>
-            </button>
-          </div>
-
-          {/* Background Opacity */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-slate-300 font-semibold">
-              <span>Background Opacity</span>
-              <span className="font-mono text-cyan-300">{prefs.bgOpacity}%</span>
-            </div>
-            <div className="flex items-center gap-2 text-[9px] text-slate-500 font-mono">
-              <span>0</span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={prefs.bgOpacity}
-                onChange={(e) => updatePrefs({ bgOpacity: Number(e.target.value) })}
-                className="widget-range flex-1"
-              />
-              <span>100</span>
-            </div>
-          </div>
-
-          {/* Text Opacity */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-slate-300 font-semibold">
-              <span>Text Opacity</span>
-              <span className="font-mono text-cyan-300">{prefs.textOpacity}%</span>
-            </div>
-            <div className="flex items-center gap-2 text-[9px] text-slate-500 font-mono">
-              <span>15</span>
-              <input
-                type="range"
-                min="15"
-                max="100"
-                value={prefs.textOpacity}
-                onChange={(e) => updatePrefs({ textOpacity: Number(e.target.value) })}
-                className="widget-range flex-1"
-              />
-              <span>100</span>
-            </div>
-          </div>
-
-          {/* Text Color Swatches */}
-          <div className="space-y-1">
-            <div className="text-[10px] text-slate-300 font-semibold">Text Color</div>
-            <div className="flex items-center justify-between gap-1.5 py-0.5">
-              {TEXT_COLOR_SWATCHES.map((swatch) => {
-                const active = prefs.textColor?.toLowerCase() === swatch.value.toLowerCase();
-                return (
-                  <button
-                    key={swatch.value}
-                    onClick={() => updatePrefs({ textColor: swatch.value })}
-                    title={swatch.label}
-                    style={{ backgroundColor: swatch.value }}
-                    className={`w-5 h-5 rounded-full transition-transform cursor-pointer ${
-                      active
-                        ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110'
-                        : 'opacity-80 hover:opacity-100 hover:scale-105'
-                    }`}
-                  />
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Customize Visible Elements Toggle Grid */}
-          <div className="space-y-1 pt-1 border-t border-slate-800/80">
-            <div className="text-[10px] text-slate-300 font-semibold">Visible Elements</div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {FEATURE_TOGGLES.map((item) => {
-                const enabled = Boolean(prefs[item.key]);
-                return (
-                  <button
-                    key={item.key}
-                    onClick={() => updatePrefs({ [item.key]: !enabled })}
-                    className={`flex items-center justify-between px-2 py-1 rounded-lg border text-[10px] font-medium transition-colors cursor-pointer ${
-                      enabled
-                        ? 'bg-cyan-500/15 border-cyan-500/40 text-slate-100'
-                        : 'bg-slate-900/70 border-slate-800 text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    <span className="truncate">{item.label}</span>
-                    <span
-                      className={`w-6 h-3.5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
-                        enabled ? 'bg-cyan-500 justify-end' : 'bg-slate-700 justify-start'
-                      }`}
-                    >
-                      <span className="w-2.5 h-2.5 rounded-full bg-white shadow" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ) : sentinelAlert ? (
+      {/* Sentinel Alert OR Pause Overlay OR Normal HUD */}
+      {sentinelAlert ? (
         <div
           className="flex flex-col justify-between bg-rose-950/90 border border-rose-500/80 rounded-xl p-2.5 animate-pulse text-white shadow-2xl"
           style={{ WebkitAppRegion: 'no-drag' }}

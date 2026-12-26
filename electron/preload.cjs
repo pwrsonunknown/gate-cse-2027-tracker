@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onScreentimeUpdate: (callback) => ipcRenderer.on('screentime-updated', (_event, value) => callback(value)),
   syncStateToWidget: (state) => ipcRenderer.send('sync-state-to-widget', state),
   onWidgetStateUpdate: (callback) => ipcRenderer.on('widget-state-sync', (_event, value) => callback(value)),
+  syncWidgetPrefs: (prefs) => ipcRenderer.send('sync-widget-prefs', prefs),
+  onWidgetPrefsUpdate: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('widget-prefs-sync', handler);
+    return () => ipcRenderer.removeListener('widget-prefs-sync', handler);
+  },
   triggerTimerToggle: () => ipcRenderer.send('trigger-timer-toggle'),
   onTimerToggleFromWidget: (callback) => ipcRenderer.on('timer-toggle-from-widget', () => callback()),
   triggerTimerAction: (payload) => ipcRenderer.send('trigger-timer-action', payload),

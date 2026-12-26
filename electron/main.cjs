@@ -1023,6 +1023,15 @@ ipcMain.on('sync-state-to-widget', (_event, state) => {
   }
 });
 
+ipcMain.on('sync-widget-prefs', (event, prefs) => {
+  if (widgetWindow && !widgetWindow.isDestroyed() && event.sender !== widgetWindow.webContents) {
+    widgetWindow.webContents.send('widget-prefs-sync', prefs);
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    mainWindow.webContents.send('widget-prefs-sync', prefs);
+  }
+});
+
 ipcMain.on('trigger-timer-toggle', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('timer-toggle-from-widget');

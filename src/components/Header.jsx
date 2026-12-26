@@ -1,3 +1,4 @@
+import WidgetOverlaySettings from './WidgetOverlaySettings';
 import React, { useState, useEffect } from 'react';
 import {
   Play,
@@ -267,7 +268,7 @@ export default function Header({
       {/* Settings Modal */}
       {showSettings && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
-          <div className="bg-[#0f172a] border border-slate-700 rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
+          <div className="bg-[#0f172a] border border-slate-700 rounded-2xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-6 shadow-2xl relative">
             <h3 className="text-lg font-bold text-white mb-1 flex items-center gap-2">
               <SettingsIcon className="w-5 h-5 text-blue-400" />
               Tracker Settings & Targets
@@ -424,6 +425,8 @@ export default function Header({
                   Stored privately in AppData (excluded from backups). With a key, "Submit to Coach" decodes screenshots & replies directly inside the app in seconds. Without a key, replies sync live via Antigravity MCP.
                 </p>
               </div>
+
+              <WidgetOverlaySettings />
             </div>
 
             <div className="mt-6 flex justify-end gap-3">
@@ -441,7 +444,7 @@ export default function Header({
       {/* Backup & Restore Modal */}
       {showBackup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
-          <div className="bg-[#0f172a] border border-slate-700 rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
+          <div className="bg-[#0f172a] border border-slate-700 rounded-2xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-6 shadow-2xl relative">
             <h3 className="text-lg font-bold text-white mb-2 flex items-center gap-2">
               <Download className="w-5 h-5 text-emerald-400" />
               Backup & Restore Study Progress
